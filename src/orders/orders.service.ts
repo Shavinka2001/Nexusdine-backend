@@ -24,6 +24,10 @@ import {
   money,
   parseBranchTaxConfig,
 } from './tax.util';
+import {
+  StaffDiscountService,
+  type StaffDiscountResolution,
+} from './staff-discount.service';
 
 const OPEN_ORDER_STATUSES: OrderStatus[] = [
   OrderStatus.PENDING,
@@ -58,6 +62,7 @@ export class OrdersService {
     private readonly stockService: StockService,
     private readonly events: EventsGateway,
     private readonly whatsapp: WhatsAppService,
+    private readonly staffDiscount: StaffDiscountService,
   ) {}
 
   async create(tenantId: string, userId: string | null, dto: CreateOrderDto) {
@@ -147,6 +152,29 @@ export class OrdersService {
       where: { tenantId },
     });
 
+    // Staff meal discount — validated server-side (never trust client amounts)
+    let staffDiscount: StaffDiscountResolution | null = null;
+    const wantsStaffDiscount =
+      dto.isStaffDiscount === true || Boolean(dto.staffRecipientId);
+    if (wantsStaffDiscount) {
+      if (!dto.staffRecipientId?.trim()) {
+        throw new BadRequestException({
+          statusCode: 400,
+          error: 'Bad Request',
+          message: 'staffRecipientId is required when applying a staff discount',
+        });
+      }
+      staffDiscount = await this.staffDiscount.resolveStaffDiscount(
+        tenantId,
+        dto.staffRecipientId.trim(),
+        totals.grandTotal,
+      );
+    }
+
+    const afterStaff = staffDiscount
+      ? money(totals.grandTotal.sub(staffDiscount.discountAmount))
+      : totals.grandTotal;
+
     if (pointsToRedeem > 0) {
       if (!customer) {
         throw new BadRequestException({
@@ -173,7 +201,7 @@ export class OrdersService {
       loyaltyDiscount = money(
         new Prisma.Decimal(pointsToRedeem).mul(loyaltyConfig.valuePerPoint),
       );
-      if (loyaltyDiscount.greaterThan(totals.grandTotal)) {
+      if (loyaltyDiscount.greaterThan(afterStaff)) {
         throw new BadRequestException({
           statusCode: 400,
           error: 'Bad Request',
@@ -182,7 +210,7 @@ export class OrdersService {
       }
     }
 
-    const grandTotal = money(totals.grandTotal.sub(loyaltyDiscount));
+    const grandTotal = money(afterStaff.sub(loyaltyDiscount));
 
     // Points earned on the amount actually paid
     const pointsEarned =
@@ -207,6 +235,9 @@ export class OrdersService {
           taxTotal: totals.taxTotal,
           serviceCharge: totals.serviceCharge,
           grandTotal,
+          discountAmount: staffDiscount?.discountAmount ?? money(0),
+          isStaffDiscount: Boolean(staffDiscount),
+          staffRecipientId: staffDiscount?.recipientId,
           notes: dto.notes?.trim(),
           items: {
             create: lineItems.map((line) => ({
@@ -226,6 +257,14 @@ export class OrdersService {
           branch: { select: { id: true, name: true, taxConfig: true } },
           customer: {
             select: { id: true, name: true, phone: true, loyaltyPoints: true },
+          },
+          staffRecipient: {
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              role: true,
+            },
           },
         },
       });
@@ -510,7 +549,11 @@ export class OrdersService {
           subTotal: totals.subTotal,
           taxTotal: totals.taxTotal,
           serviceCharge: totals.serviceCharge,
+          // Recalc clears prior discounts — settle re-applies staff/loyalty from DTO
           grandTotal: totals.grandTotal,
+          discountAmount: money(0),
+          isStaffDiscount: false,
+          staffRecipientId: null,
           ...(dto.notes !== undefined ? { notes: dto.notes.trim() } : {}),
           items: {
             create: lineItems.map((line) => ({
@@ -574,6 +617,36 @@ export class OrdersService {
     // Settle-time loyalty redemption (dine-in recall flow)
     const pointsToRedeem = dto?.loyaltyPointsRedeemed ?? 0;
     let loyaltyDiscount = money(0);
+
+    // Staff meal at settle — skip if already applied on create
+    let staffDiscount: StaffDiscountResolution | null = null;
+    const wantsStaffDiscount =
+      !order.isStaffDiscount &&
+      (dto?.isStaffDiscount === true || Boolean(dto?.staffRecipientId));
+
+    // Base for discounts: stored grandTotal is pre-settle (after updateItems, no staff/loyalty)
+    // If create already applied staff discount, don't recompute.
+    let workingTotal = money(order.grandTotal);
+    let discountAmount = money(order.discountAmount);
+
+    if (wantsStaffDiscount) {
+      if (!dto?.staffRecipientId?.trim()) {
+        throw new BadRequestException({
+          statusCode: 400,
+          error: 'Bad Request',
+          message: 'staffRecipientId is required when applying a staff discount',
+        });
+      }
+      staffDiscount = await this.staffDiscount.resolveStaffDiscount(
+        tenantId,
+        dto.staffRecipientId.trim(),
+        workingTotal,
+        { excludeOrderId: order.id },
+      );
+      discountAmount = staffDiscount.discountAmount;
+      workingTotal = money(workingTotal.sub(staffDiscount.discountAmount));
+    }
+
     if (pointsToRedeem > 0) {
       if (!order.customer) {
         throw new BadRequestException({
@@ -602,14 +675,18 @@ export class OrdersService {
       loyaltyDiscount = money(
         new Prisma.Decimal(pointsToRedeem).mul(loyaltyConfig.valuePerPoint),
       );
-      if (loyaltyDiscount.greaterThan(order.grandTotal)) {
+      if (loyaltyDiscount.greaterThan(workingTotal)) {
         throw new BadRequestException({
           statusCode: 400,
           error: 'Bad Request',
           message: 'Loyalty discount cannot exceed the order total',
         });
       }
+      workingTotal = money(workingTotal.sub(loyaltyDiscount));
     }
+
+    const shouldRewriteTotal =
+      Boolean(staffDiscount) || pointsToRedeem > 0;
 
     return this.prisma.$transaction(async (tx) => {
       await this.stockService.deductForOrder(tx, tenantId, orderId);
@@ -622,8 +699,13 @@ export class OrdersService {
           ...(dto?.paymentMethod
             ? { paymentMethod: dto.paymentMethod }
             : {}),
-          ...(pointsToRedeem > 0
-            ? { grandTotal: money(money(order.grandTotal).sub(loyaltyDiscount)) }
+          ...(shouldRewriteTotal ? { grandTotal: workingTotal } : {}),
+          ...(staffDiscount
+            ? {
+                isStaffDiscount: true,
+                staffRecipientId: staffDiscount.recipientId,
+                discountAmount,
+              }
             : {}),
         },
         include: {
@@ -638,6 +720,14 @@ export class OrdersService {
           },
           customer: {
             select: { id: true, name: true, phone: true, loyaltyPoints: true },
+          },
+          staffRecipient: {
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              role: true,
+            },
           },
         },
       });
@@ -719,6 +809,8 @@ export class OrdersService {
         loyaltyDiscount,
         loyaltyPointsRedeemed: pointsToRedeem,
         loyaltyPointsEarned: pointsEarned,
+        staffDiscountAmount: Number(updated.discountAmount),
+        isStaffDiscount: updated.isStaffDiscount,
       };
     }).then((result) => {
       this.emitStatus(result);

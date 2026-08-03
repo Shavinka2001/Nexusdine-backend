@@ -207,4 +207,105 @@ export class AnalyticsService {
       })),
     };
   }
+
+  /**
+   * Owner-only staff meal audit — every employee discount order with items + savings.
+   */
+  async staffMeals(tenantId: string) {
+    if (!tenantId) {
+      throw new BadRequestException('Tenant context is required');
+    }
+
+    const orders = await this.prisma.order.findMany({
+      where: {
+        tenantId,
+        isStaffDiscount: true,
+        status: { not: OrderStatus.CANCELLED },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        orderNumber: true,
+        status: true,
+        subTotal: true,
+        grandTotal: true,
+        discountAmount: true,
+        createdAt: true,
+        completedAt: true,
+        updatedAt: true,
+        staffRecipient: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            role: true,
+            email: true,
+          },
+        },
+        branch: {
+          select: { id: true, name: true, code: true },
+        },
+        items: {
+          select: {
+            quantity: true,
+            unitPrice: true,
+            totalPrice: true,
+            product: { select: { id: true, name: true } },
+          },
+        },
+      },
+    });
+
+    let totalDiscountAmount = 0;
+    let totalOriginalBill = 0;
+    for (const order of orders) {
+      const discount = Number(order.discountAmount);
+      totalDiscountAmount += discount;
+      totalOriginalBill += Number(order.grandTotal) + discount;
+    }
+
+    return {
+      totalStaffMeals: orders.length,
+      totalDiscountAmount: round2(totalDiscountAmount),
+      totalOriginalBill: round2(totalOriginalBill),
+      currency: 'LKR',
+      orders: orders.map((order) => {
+        const discount = Number(order.discountAmount);
+        const paid = Number(order.grandTotal);
+        return {
+          id: order.id,
+          orderNumber: order.orderNumber,
+          status: order.status,
+          dateTime: (order.completedAt ?? order.createdAt).toISOString(),
+          createdAt: order.createdAt.toISOString(),
+          completedAt: order.completedAt?.toISOString() ?? null,
+          employee: order.staffRecipient
+            ? {
+                id: order.staffRecipient.id,
+                name: `${order.staffRecipient.firstName} ${order.staffRecipient.lastName}`.trim(),
+                role: order.staffRecipient.role,
+                email: order.staffRecipient.email,
+              }
+            : null,
+          branch: order.branch
+            ? {
+                id: order.branch.id,
+                name: order.branch.name,
+                code: order.branch.code,
+              }
+            : null,
+          items: order.items.map((item) => ({
+            productId: item.product.id,
+            name: item.product.name,
+            quantity: item.quantity,
+            unitPrice: Number(item.unitPrice),
+            totalPrice: Number(item.totalPrice),
+          })),
+          originalBill: round2(paid + discount),
+          discountAmount: round2(discount),
+          amountPaid: round2(paid),
+        };
+      }),
+    };
+  }
 }

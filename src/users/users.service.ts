@@ -183,6 +183,23 @@ export class UsersService {
     });
   }
 
+  async getStaffDiscountConfig(tenantId: string) {
+    const existing = await this.prisma.staffDiscountConfig.findUnique({
+      where: { tenantId },
+    });
+    const config =
+      existing ??
+      (await this.prisma.staffDiscountConfig.create({
+        data: { tenantId },
+      }));
+
+    return {
+      staffDiscountPercentage: Number(config.staffDiscountPercentage),
+      maxPerDay: config.maxPerDay,
+      isActive: config.isActive,
+    };
+  }
+
   async deactivateStaff(tenantId: string, id: string) {
     const user = await this.prisma.user.findFirst({
       where: { id, tenantId },

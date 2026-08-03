@@ -3,11 +3,12 @@ import { EventsModule } from '../events/events.module';
 import { RecipesModule } from '../recipes/recipes.module';
 import { OrdersController } from './orders.controller';
 import { OrdersService } from './orders.service';
+import { StaffDiscountService } from './staff-discount.service';
 
 @Module({
   imports: [RecipesModule, EventsModule],
   controllers: [OrdersController],
-  providers: [OrdersService],
-  exports: [OrdersService],
+  providers: [OrdersService, StaffDiscountService],
+  exports: [OrdersService, StaffDiscountService],
 })
 export class OrdersModule {}

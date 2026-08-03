@@ -33,4 +33,11 @@ export class AnalyticsController {
   cancelledOrders(@CurrentUser() user: AuthenticatedUser) {
     return this.analyticsService.cancelledOrders(user.tenantId);
   }
+
+  /** Audited staff meal / employee discount report — OWNER only */
+  @Get('staff-meals')
+  @Roles(UserRole.OWNER)
+  staffMeals(@CurrentUser() user: AuthenticatedUser) {
+    return this.analyticsService.staffMeals(user.tenantId);
+  }
 }

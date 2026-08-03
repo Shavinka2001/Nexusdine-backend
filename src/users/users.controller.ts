@@ -37,11 +37,19 @@ export class UsersController {
     return this.usersService.createStaff(user.tenantId, dto);
   }
 
+  /** POS staff meal picker — cashiers must be able to list eligible employees */
   @Get('staff')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(UserRole.OWNER, UserRole.MANAGER)
+  @Roles(UserRole.OWNER, UserRole.MANAGER, UserRole.CASHIER)
   findStaff(@CurrentUser() user: AuthenticatedUser) {
     return this.usersService.findStaff(user.tenantId);
+  }
+
+  @Get('staff-discount-config')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.OWNER, UserRole.MANAGER, UserRole.CASHIER)
+  staffDiscountConfig(@CurrentUser() user: AuthenticatedUser) {
+    return this.usersService.getStaffDiscountConfig(user.tenantId);
   }
 
   @Delete('staff/:id')

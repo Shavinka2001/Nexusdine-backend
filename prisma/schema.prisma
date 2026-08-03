@@ -200,14 +200,15 @@ model Tenant {
   addOns            AddOn[]
   orders            Order[]
   customers         Customer[]
-  loyaltyConfig     LoyaltyConfig?
-  expenseCategories ExpenseCategory[]
-  expenses          Expense[]
-  suppliers         Supplier[]
-  ingredients       Ingredient[]
-  feedbacks         Feedback[]
-  platformPayments  PlatformPayment[]
-  messageUsageLogs  MessageUsageLog[]
+  loyaltyConfig       LoyaltyConfig?
+  staffDiscountConfig StaffDiscountConfig?
+  expenseCategories   ExpenseCategory[]
+  expenses            Expense[]
+  suppliers           Supplier[]
+  ingredients         Ingredient[]
+  feedbacks           Feedback[]
+  platformPayments    PlatformPayment[]
+  messageUsageLogs    MessageUsageLog[]
 
   @@index([whatsappMode])
   @@index([status])
@@ -266,6 +267,7 @@ model User {
   tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   branch Branch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
   orders Order[] @relation("CreatedByUser")
+  staffDiscountOrders Order[] @relation("StaffDiscountRecipient")
 
   @@unique([tenantId, email])
   @@index([tenantId])
@@ -403,23 +405,28 @@ model Order {
   paymentMethod  PaymentMethod? @map("payment_method")
   localId        String?        @map("local_id")
   syncStatus     SyncStatus     @default(PENDING) @map("sync_status")
-  subTotal       Decimal        @default(0) @map("sub_total") @db.Decimal(12, 2)
-  taxTotal       Decimal        @default(0) @map("tax_total") @db.Decimal(12, 2)
-  serviceCharge  Decimal        @default(0) @map("service_charge") @db.Decimal(12, 2)
-  grandTotal     Decimal        @default(0) @map("grand_total") @db.Decimal(12, 2)
-  notes          String?
-  cancelReason   String?        @map("cancel_reason") @db.Text
-  canceledBy     String?        @map("canceled_by")
-  createdAt      DateTime       @default(now()) @map("created_at")
-  updatedAt      DateTime       @updatedAt @map("updated_at")
-  syncedAt       DateTime?      @map("synced_at")
-  completedAt    DateTime?      @map("completed_at")
+  subTotal         Decimal        @default(0) @map("sub_total") @db.Decimal(12, 2)
+  taxTotal         Decimal        @default(0) @map("tax_total") @db.Decimal(12, 2)
+  serviceCharge    Decimal        @default(0) @map("service_charge") @db.Decimal(12, 2)
+  grandTotal       Decimal        @default(0) @map("grand_total") @db.Decimal(12, 2)
+  /// Audited employee meal discount (absolute LKR amount subtracted from bill)
+  discountAmount   Decimal        @default(0) @map("discount_amount") @db.Decimal(12, 2)
+  isStaffDiscount  Boolean        @default(false) @map("is_staff_discount")
+  staffRecipientId String?        @map("staff_recipient_id")
+  notes            String?
+  cancelReason     String?        @map("cancel_reason") @db.Text
+  canceledBy       String?        @map("canceled_by")
+  createdAt        DateTime       @default(now()) @map("created_at")
+  updatedAt        DateTime       @updatedAt @map("updated_at")
+  syncedAt         DateTime?      @map("synced_at")
+  completedAt      DateTime?      @map("completed_at")
 
   tenant               Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   branch               Branch               @relation(fields: [branchId], references: [id], onDelete: Cascade)
   table                Table?               @relation(fields: [tableId], references: [id], onDelete: SetNull)
   customer             Customer?            @relation(fields: [customerId], references: [id], onDelete: SetNull)
   createdBy            User?                @relation("CreatedByUser", fields: [createdById], references: [id], onDelete: SetNull)
+  staffRecipient       User?                @relation("StaffDiscountRecipient", fields: [staffRecipientId], references: [id], onDelete: SetNull)
   items                OrderItem[]
   loyaltyTransactions  LoyaltyTransaction[]
   feedbacks            Feedback[]
@@ -429,6 +436,8 @@ model Order {
   @@index([tenantId])
   @@index([branchId])
   @@index([customerId])
+  @@index([staffRecipientId])
+  @@index([isStaffDiscount])
   @@index([status])
   @@index([syncStatus])
   @@index([createdAt])
@@ -494,6 +503,23 @@ model LoyaltyConfig {
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@map("loyalty_configs")
+}
+
+/// Owner-configurable employee meal discount policy (anti-fraud audited)
+model StaffDiscountConfig {
+  id                       String   @id @default(cuid())
+  tenantId                 String   @unique @map("tenant_id")
+  /// Fraction of bill to discount (0.50 = 50%)
+  staffDiscountPercentage  Decimal  @default(0.50) @map("staff_discount_percentage") @db.Decimal(5, 4)
+  /// Max staff-discount orders per employee per calendar day
+  maxPerDay                Int      @default(1) @map("max_per_day")
+  isActive                 Boolean  @default(true) @map("is_active")
+  createdAt                DateTime @default(now()) @map("created_at")
+  updatedAt                DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("staff_discount_configs")
 }
 
 model LoyaltyTransaction {

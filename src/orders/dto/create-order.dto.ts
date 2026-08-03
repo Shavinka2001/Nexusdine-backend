@@ -3,11 +3,13 @@ import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsEnum,
   IsInt,
   IsOptional,
   IsString,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 
@@ -43,6 +45,16 @@ export class CreateOrderDto {
   @IsOptional()
   @IsEnum(PaymentMethod)
   paymentMethod?: PaymentMethod;
+
+  /** Audited employee meal discount */
+  @IsOptional()
+  @Type(() => Boolean)
+  @IsBoolean()
+  isStaffDiscount?: boolean;
+
+  @ValidateIf((o: CreateOrderDto) => o.isStaffDiscount === true)
+  @IsString()
+  staffRecipientId?: string;
 
   @IsArray()
   @ArrayMinSize(1)

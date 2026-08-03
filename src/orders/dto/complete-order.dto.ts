@@ -1,6 +1,14 @@
 import { PaymentMethod } from '@prisma/client';
 import { Type } from 'class-transformer';
-import { IsEnum, IsInt, IsOptional, Min } from 'class-validator';
+import {
+  IsBoolean,
+  IsEnum,
+  IsInt,
+  IsOptional,
+  IsString,
+  Min,
+  ValidateIf,
+} from 'class-validator';
 
 export class CompleteOrderDto {
   @IsOptional()
@@ -13,4 +21,14 @@ export class CompleteOrderDto {
   @IsInt()
   @Min(0)
   loyaltyPointsRedeemed?: number;
+
+  /** Audited employee meal discount applied at settle */
+  @IsOptional()
+  @Type(() => Boolean)
+  @IsBoolean()
+  isStaffDiscount?: boolean;
+
+  @ValidateIf((o: CompleteOrderDto) => o.isStaffDiscount === true)
+  @IsString()
+  staffRecipientId?: string;
 }
