@@ -1,0 +1,643 @@
+// NexusDine — Multi-tenant Restaurant SaaS POS
+// Provider: PostgreSQL (Neon)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ───────────────────────────────────────────────────────────────────
+
+enum UserRole {
+  SUPER_ADMIN
+  OWNER
+  MANAGER
+  CASHIER
+  WAITER
+  KITCHEN
+}
+
+enum WhatsAppMode {
+  SHARED
+  CUSTOM
+}
+
+enum TableStatus {
+  AVAILABLE
+  OCCUPIED
+  RESERVED
+  BILLING
+}
+
+enum OrderStatus {
+  DRAFT
+  PENDING
+  CONFIRMED
+  PREPARING
+  READY
+  SERVED
+  COMPLETED
+  CANCELLED
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  QR
+}
+
+enum SyncStatus {
+  PENDING
+  SYNCED
+  CONFLICT
+  FAILED
+}
+
+enum TaxType {
+  VAT
+  SSCL
+  NONE
+}
+
+enum LoyaltyTxnType {
+  EARNED
+  REDEEMED
+}
+
+enum ExpensePaymentMethod {
+  CASH
+  BANK_TRANSFER
+  CARD
+}
+
+enum IngredientUnit {
+  KG
+  LTR
+  PCS
+  GRAMS
+  ML
+}
+
+enum TenantStatus {
+  ACTIVE
+  SUSPENDED
+  TRIAL
+}
+
+enum BillingInterval {
+  MONTHLY
+  YEARLY
+}
+
+enum PlatformPaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  CANCELLED
+}
+
+enum MessageChannel {
+  WHATSAPP
+  SMS
+}
+
+// ─── Platform Global Settings (SUPER_ADMIN only) ─────────────────────────────
+
+model GlobalSetting {
+  id                   String   @id @default("default")
+  globalWhatsappSid    String?  @map("global_whatsapp_sid")
+  globalWhatsappToken  String?  @map("global_whatsapp_token")
+  globalWhatsappPhone  String?  @map("global_whatsapp_phone")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  @@map("global_settings")
+}
+
+// ─── SaaS Subscription Plans ─────────────────────────────────────────────────
+
+model SubscriptionPlan {
+  id           String   @id @default(cuid())
+  name         String
+  priceMonthly Decimal  @map("price_monthly") @db.Decimal(12, 2)
+  priceYearly  Decimal  @map("price_yearly") @db.Decimal(12, 2)
+  maxBranches  Int      @map("max_branches")
+  maxProducts  Int      @map("max_products")
+  maxUsers     Int      @map("max_users")
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  tenants Tenant[]
+
+  @@unique([name])
+  @@map("subscription_plans")
+}
+
+model PlatformPayment {
+  id          String                @id @default(cuid())
+  tenantId    String                @map("tenant_id")
+  amount      Decimal               @db.Decimal(12, 2)
+  currency    String                @default("LKR")
+  status      PlatformPaymentStatus @default(PENDING)
+  description String?
+  periodStart DateTime?             @map("period_start")
+  periodEnd   DateTime?             @map("period_end")
+  paidAt      DateTime?             @map("paid_at")
+  createdAt   DateTime              @default(now()) @map("created_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("platform_payments")
+}
+
+model MessageUsageLog {
+  id        String         @id @default(cuid())
+  tenantId  String         @map("tenant_id")
+  channel   MessageChannel @default(WHATSAPP)
+  meta      Json           @default("{}")
+  createdAt DateTime       @default(now()) @map("created_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([channel])
+  @@index([createdAt])
+  @@map("message_usage_logs")
+}
+
+// ─── Tenant (Restaurant Group) ───────────────────────────────────────────────
+
+model Tenant {
+  id                 String           @id @default(cuid())
+  name               String
+  slug               String           @unique
+  settings           Json             @default("{}")
+  /// SHARED = NexusDine gateway + credits; CUSTOM = tenant BYOK credentials
+  whatsappMode       WhatsAppMode     @default(SHARED) @map("whatsapp_mode")
+  /// Remaining shared-gateway message credits (trial default: 100)
+  whatsappCredits    Int              @default(100) @map("whatsapp_credits")
+  status             TenantStatus     @default(TRIAL)
+  trialEndsAt        DateTime?        @map("trial_ends_at")
+  subscriptionPlanId String?          @map("subscription_plan_id")
+  billingInterval    BillingInterval? @map("billing_interval")
+  isActive           Boolean          @default(true) @map("is_active")
+  createdAt          DateTime         @default(now()) @map("created_at")
+  updatedAt          DateTime         @updatedAt @map("updated_at")
+
+  subscriptionPlan  SubscriptionPlan? @relation(fields: [subscriptionPlanId], references: [id], onDelete: SetNull)
+  branches          Branch[]
+  users             User[]
+  categories        Category[]
+  products          Product[]
+  addOns            AddOn[]
+  orders            Order[]
+  customers         Customer[]
+  loyaltyConfig     LoyaltyConfig?
+  expenseCategories ExpenseCategory[]
+  expenses          Expense[]
+  suppliers         Supplier[]
+  ingredients       Ingredient[]
+  feedbacks         Feedback[]
+  platformPayments  PlatformPayment[]
+  messageUsageLogs  MessageUsageLog[]
+
+  @@index([whatsappMode])
+  @@index([status])
+  @@index([subscriptionPlanId])
+  @@map("tenants")
+}
+
+// ─── Branch (Multi-outlet) ───────────────────────────────────────────────────
+
+model Branch {
+  id        String   @id @default(cuid())
+  tenantId  String   @map("tenant_id")
+  name      String
+  code      String
+  address   String?
+  phone     String?
+  /// VAT / SSCL / service charge rates, e.g. { "vat": 18, "sscl": 2.5, "serviceCharge": 10 }
+  taxConfig Json     @default("{}") @map("tax_config")
+  settings  Json     @default("{}")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  tenant     Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  users      User[]
+  tables     Table[]
+  orders     Order[]
+  categories Category[]
+  products   Product[]
+  expenses   Expense[]
+  feedbacks  Feedback[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId])
+  @@map("branches")
+}
+
+// ─── User (Role-based POS staff) ─────────────────────────────────────────────
+
+model User {
+  id           String    @id @default(cuid())
+  /// Null for platform SUPER_ADMIN (no restaurant tenant)
+  tenantId     String?   @map("tenant_id")
+  branchId     String?   @map("branch_id")
+  email        String
+  passwordHash String    @map("password_hash")
+  firstName    String    @map("first_name")
+  lastName     String    @map("last_name")
+  role         UserRole  @default(CASHIER)
+  pin          String?
+  isActive     Boolean   @default(true) @map("is_active")
+  lastLoginAt  DateTime? @map("last_login_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  branch Branch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  orders Order[] @relation("CreatedByUser")
+
+  @@unique([tenantId, email])
+  @@index([tenantId])
+  @@index([branchId])
+  @@index([email])
+  @@map("users")
+}
+
+// ─── Category ────────────────────────────────────────────────────────────────
+
+model Category {
+  id          String   @id @default(cuid())
+  tenantId    String   @map("tenant_id")
+  branchId    String?  @map("branch_id")
+  name        String
+  description String?
+  sortOrder   Int      @default(0) @map("sort_order")
+  imagePath   String?  @map("image_path")
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  branch   Branch?   @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  products Product[]
+
+  @@index([tenantId])
+  @@index([branchId])
+  @@map("categories")
+}
+
+// ─── Product ─────────────────────────────────────────────────────────────────
+
+model Product {
+  id          String   @id @default(cuid())
+  tenantId    String   @map("tenant_id")
+  branchId    String?  @map("branch_id")
+  categoryId  String   @map("category_id")
+  name        String
+  description String?
+  sku         String?
+  price       Decimal  @db.Decimal(12, 2)
+  taxType     TaxType  @default(VAT) @map("tax_type")
+  taxRate     Decimal  @default(0) @map("tax_rate") @db.Decimal(5, 2)
+  imageUrl    String?  @map("image_url")
+  isActive    Boolean  @default(true) @map("is_active")
+  sortOrder   Int      @default(0) @map("sort_order")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  tenant     Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  branch     Branch?          @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  category   Category         @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  variants   ProductVariant[]
+  addOns     AddOn[]
+  orderItems OrderItem[]
+  recipeItems RecipeItem[]
+
+  @@unique([tenantId, sku])
+  @@index([tenantId])
+  @@index([branchId])
+  @@index([categoryId])
+  @@map("products")
+}
+
+// ─── ProductVariant (Size: Regular, Large, …) ────────────────────────────────
+
+model ProductVariant {
+  id              String  @id @default(cuid())
+  productId       String  @map("product_id")
+  name            String
+  additionalPrice Decimal @default(0) @map("additional_price") @db.Decimal(12, 2)
+  isActive        Boolean @default(true) @map("is_active")
+  sortOrder       Int     @default(0) @map("sort_order")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId])
+  @@map("product_variants")
+}
+
+// ─── AddOn (Extra Cheese, …) ─────────────────────────────────────────────────
+
+model AddOn {
+  id        String   @id @default(cuid())
+  tenantId  String   @map("tenant_id")
+  productId String?  @map("product_id") // null = tenant-wide add-on catalog item
+  name      String
+  price     Decimal  @db.Decimal(12, 2)
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  tenant  Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  product Product? @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([productId])
+  @@map("add_ons")
+}
+
+// ─── Table (Dining floor) ────────────────────────────────────────────────────
+
+model Table {
+  id          String      @id @default(cuid())
+  branchId    String      @map("branch_id")
+  tableNumber String      @map("table_number")
+  capacity    Int         @default(4)
+  status      TableStatus @default(AVAILABLE)
+  guestCount  Int         @default(0) @map("guest_count")
+  createdAt   DateTime    @default(now()) @map("created_at")
+  updatedAt   DateTime    @updatedAt @map("updated_at")
+
+  branch Branch  @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  orders Order[]
+
+  @@unique([branchId, tableNumber])
+  @@index([branchId])
+  @@map("tables")
+}
+
+// ─── Order ───────────────────────────────────────────────────────────────────
+
+model Order {
+  id             String         @id @default(cuid())
+  tenantId       String         @map("tenant_id")
+  branchId       String         @map("branch_id")
+  tableId        String?        @map("table_id")
+  customerId     String?        @map("customer_id")
+  createdById    String?        @map("created_by_id")
+  orderNumber    String         @map("order_number")
+  status         OrderStatus    @default(PENDING)
+  paymentMethod  PaymentMethod? @map("payment_method")
+  localId        String?        @map("local_id")
+  syncStatus     SyncStatus     @default(PENDING) @map("sync_status")
+  subTotal       Decimal        @default(0) @map("sub_total") @db.Decimal(12, 2)
+  taxTotal       Decimal        @default(0) @map("tax_total") @db.Decimal(12, 2)
+  serviceCharge  Decimal        @default(0) @map("service_charge") @db.Decimal(12, 2)
+  grandTotal     Decimal        @default(0) @map("grand_total") @db.Decimal(12, 2)
+  notes          String?
+  createdAt      DateTime       @default(now()) @map("created_at")
+  updatedAt      DateTime       @updatedAt @map("updated_at")
+  syncedAt       DateTime?      @map("synced_at")
+  completedAt    DateTime?      @map("completed_at")
+
+  tenant               Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  branch               Branch               @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  table                Table?               @relation(fields: [tableId], references: [id], onDelete: SetNull)
+  customer             Customer?            @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  createdBy            User?                @relation("CreatedByUser", fields: [createdById], references: [id], onDelete: SetNull)
+  items                OrderItem[]
+  loyaltyTransactions  LoyaltyTransaction[]
+  feedbacks            Feedback[]
+
+  @@unique([branchId, localId])
+  @@unique([branchId, orderNumber])
+  @@index([tenantId])
+  @@index([branchId])
+  @@index([customerId])
+  @@index([status])
+  @@index([syncStatus])
+  @@index([createdAt])
+  @@map("orders")
+}
+
+// ─── Guest Feedback / Recovery ───────────────────────────────────────────────
+
+model Feedback {
+  id        String   @id @default(cuid())
+  tenantId  String   @map("tenant_id")
+  branchId  String   @map("branch_id")
+  orderId   String?  @map("order_id")
+  rating    Int
+  comment   String?  @db.Text
+  createdAt DateTime @default(now()) @map("created_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  branch Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  order  Order? @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId])
+  @@index([branchId])
+  @@index([orderId])
+  @@index([rating])
+  @@index([createdAt])
+  @@map("feedbacks")
+}
+
+// ─── CRM / Loyalty ───────────────────────────────────────────────────────────
+
+model Customer {
+  id            String   @id @default(cuid())
+  tenantId      String   @map("tenant_id")
+  name          String
+  phone         String
+  email         String?
+  loyaltyPoints Int      @default(0) @map("loyalty_points")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  tenant       Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  orders       Order[]
+  transactions LoyaltyTransaction[]
+
+  @@unique([tenantId, phone])
+  @@index([tenantId])
+  @@index([tenantId, name])
+  @@map("customers")
+}
+
+model LoyaltyConfig {
+  id            String   @id @default(cuid())
+  tenantId      String   @unique @map("tenant_id")
+  /// Points earned per LKR spent (e.g. 0.01 → LKR 100 = 1 point)
+  pointsPerLkr  Decimal  @default(0.01) @map("points_per_lkr") @db.Decimal(12, 4)
+  /// Cash discount value of 1 point in LKR (e.g. 1.00 → 1 point = LKR 1)
+  valuePerPoint Decimal  @default(1) @map("value_per_point") @db.Decimal(12, 2)
+  isActive      Boolean  @default(true) @map("is_active")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("loyalty_configs")
+}
+
+model LoyaltyTransaction {
+  id         String         @id @default(cuid())
+  customerId String         @map("customer_id")
+  orderId    String?        @map("order_id")
+  points     Int
+  type       LoyaltyTxnType
+  note       String?
+  createdAt  DateTime       @default(now()) @map("created_at")
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  order    Order?   @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  @@index([customerId])
+  @@index([orderId])
+  @@index([createdAt])
+  @@map("loyalty_transactions")
+}
+
+// ─── OrderItem ───────────────────────────────────────────────────────────────
+
+model OrderItem {
+  id         String     @id @default(cuid())
+  localId    String?    @map("local_id")
+  orderId    String     @map("order_id")
+  productId  String     @map("product_id")
+  quantity   Int        @default(1)
+  unitPrice  Decimal    @map("unit_price") @db.Decimal(12, 2)
+  totalPrice Decimal    @default(0) @map("total_price") @db.Decimal(12, 2)
+  taxType    TaxType    @default(VAT) @map("tax_type")
+  taxRate    Decimal    @default(0) @map("tax_rate") @db.Decimal(5, 2)
+  taxAmount  Decimal    @default(0) @map("tax_amount") @db.Decimal(12, 2)
+  notes      String?
+  syncStatus SyncStatus @default(PENDING) @map("sync_status")
+  createdAt  DateTime   @default(now()) @map("created_at")
+  updatedAt  DateTime   @updatedAt @map("updated_at")
+
+  order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@unique([orderId, localId])
+  @@index([orderId])
+  @@index([productId])
+  @@map("order_items")
+}
+
+// ─── Financials / Expenses ───────────────────────────────────────────────────
+
+model ExpenseCategory {
+  id        String   @id @default(cuid())
+  tenantId  String   @map("tenant_id")
+  name      String
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  expenses Expense[]
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
+  @@map("expense_categories")
+}
+
+model Expense {
+  id            String                @id @default(cuid())
+  tenantId      String                @map("tenant_id")
+  branchId      String?               @map("branch_id")
+  categoryId    String                @map("category_id")
+  amount        Decimal               @db.Decimal(12, 2)
+  description   String?
+  date          DateTime
+  paymentMethod ExpensePaymentMethod  @map("payment_method")
+  createdAt     DateTime              @default(now()) @map("created_at")
+  updatedAt     DateTime              @updatedAt @map("updated_at")
+
+  tenant   Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  branch   Branch?         @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  category ExpenseCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId])
+  @@index([branchId])
+  @@index([categoryId])
+  @@index([date])
+  @@map("expenses")
+}
+
+// ─── Inventory / ERP ─────────────────────────────────────────────────────────
+
+model Supplier {
+  id            String   @id @default(cuid())
+  tenantId      String   @map("tenant_id")
+  name          String
+  contactPerson String?  @map("contact_person")
+  phone         String?
+  email         String?
+  address       String?
+  isActive      Boolean  @default(true) @map("is_active")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  tenant      Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  ingredients Ingredient[]
+
+  @@index([tenantId])
+  @@map("suppliers")
+}
+
+model Ingredient {
+  id             String         @id @default(cuid())
+  tenantId       String         @map("tenant_id")
+  supplierId     String?        @map("supplier_id")
+  name           String
+  sku            String?
+  unit           IngredientUnit
+  currentStock   Decimal        @default(0) @map("current_stock") @db.Decimal(14, 4)
+  minStockLevel  Decimal        @default(0) @map("min_stock_level") @db.Decimal(14, 4)
+  costPerUnit    Decimal        @default(0) @map("cost_per_unit") @db.Decimal(12, 4)
+  isActive       Boolean        @default(true) @map("is_active")
+  createdAt      DateTime       @default(now()) @map("created_at")
+  updatedAt      DateTime       @updatedAt @map("updated_at")
+
+  tenant      Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  supplier    Supplier?    @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  recipeItems RecipeItem[]
+
+  @@unique([tenantId, sku])
+  @@index([tenantId])
+  @@index([supplierId])
+  @@map("ingredients")
+}
+
+model RecipeItem {
+  id               String   @id @default(cuid())
+  productId        String   @map("product_id")
+  ingredientId     String   @map("ingredient_id")
+  quantityRequired Decimal  @map("quantity_required") @db.Decimal(14, 4)
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  product    Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
+  ingredient Ingredient @relation(fields: [ingredientId], references: [id], onDelete: Restrict)
+
+  @@unique([productId, ingredientId])
+  @@index([productId])
+  @@index([ingredientId])
+  @@map("recipe_items")
+}

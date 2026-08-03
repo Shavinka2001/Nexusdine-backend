@@ -1,0 +1,2 @@
+ALTER TABLE "tables"
+ADD COLUMN "guest_count" INTEGER NOT NULL DEFAULT 0;

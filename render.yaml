@@ -1,0 +1,28 @@
+# Example Render Blueprint for the NestJS API.
+# Dashboard alternative: New Web Service → connect this repo → set env vars below.
+# Render injects PORT automatically — do not set it manually.
+
+services:
+  - type: web
+    name: nexusdine-api
+    runtime: node
+    plan: free
+    rootDir: .
+    buildCommand: npm ci && npm run build
+    startCommand: npm run start:prod
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRES_IN
+        value: 7d
+      - key: FRONTEND_URL
+        sync: false
+      - key: CORS_ALLOW_VERCEL
+        value: "true"
+      - key: WHATSAPP_MOCK
+        value: "true"
