@@ -137,4 +137,74 @@ export class AnalyticsService {
       },
     };
   }
+
+  /**
+   * Owner-only void audit — cancelled tickets with reason + actor for fraud review.
+   */
+  async cancelledOrders(tenantId: string) {
+    if (!tenantId) {
+      throw new BadRequestException('Tenant context is required');
+    }
+
+    const orders = await this.prisma.order.findMany({
+      where: {
+        tenantId,
+        status: OrderStatus.CANCELLED,
+      },
+      orderBy: { updatedAt: 'desc' },
+      select: {
+        id: true,
+        orderNumber: true,
+        status: true,
+        subTotal: true,
+        grandTotal: true,
+        cancelReason: true,
+        canceledBy: true,
+        createdAt: true,
+        updatedAt: true,
+        branch: {
+          select: { id: true, name: true, code: true },
+        },
+        table: {
+          select: { id: true, tableNumber: true },
+        },
+      },
+    });
+
+    let totalVoidedAmount = 0;
+    for (const order of orders) {
+      totalVoidedAmount += Number(order.grandTotal);
+    }
+    totalVoidedAmount = round2(totalVoidedAmount);
+
+    return {
+      totalVoidedAmount,
+      totalVoidedTickets: orders.length,
+      currency: 'LKR',
+      orders: orders.map((order) => ({
+        id: order.id,
+        orderNumber: order.orderNumber,
+        status: order.status,
+        subTotal: Number(order.subTotal),
+        grandTotal: Number(order.grandTotal),
+        cancelReason: order.cancelReason,
+        canceledBy: order.canceledBy,
+        createdAt: order.createdAt.toISOString(),
+        updatedAt: order.updatedAt.toISOString(),
+        branch: order.branch
+          ? {
+              id: order.branch.id,
+              name: order.branch.name,
+              code: order.branch.code,
+            }
+          : null,
+        table: order.table
+          ? {
+              id: order.table.id,
+              tableNumber: order.table.tableNumber,
+            }
+          : null,
+      })),
+    };
+  }
 }

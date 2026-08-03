@@ -26,4 +26,11 @@ export class AnalyticsController {
       branchId,
     });
   }
+
+  /** Anti-fraud void audit — OWNER only (managers must not self-review) */
+  @Get('cancelled-orders')
+  @Roles(UserRole.OWNER)
+  cancelledOrders(@CurrentUser() user: AuthenticatedUser) {
+    return this.analyticsService.cancelledOrders(user.tenantId);
+  }
 }
