@@ -408,6 +408,8 @@ model Order {
   serviceCharge  Decimal        @default(0) @map("service_charge") @db.Decimal(12, 2)
   grandTotal     Decimal        @default(0) @map("grand_total") @db.Decimal(12, 2)
   notes          String?
+  cancelReason   String?        @map("cancel_reason") @db.Text
+  canceledBy     String?        @map("canceled_by")
   createdAt      DateTime       @default(now()) @map("created_at")
   updatedAt      DateTime       @updatedAt @map("updated_at")
   syncedAt       DateTime?      @map("synced_at")

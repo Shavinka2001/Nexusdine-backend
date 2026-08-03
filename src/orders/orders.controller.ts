@@ -16,6 +16,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import type { AuthenticatedUser } from '../auth/types/jwt-payload';
 import { CompleteOrderDto } from './dto/complete-order.dto';
+import { CancelOrderDto } from './dto/cancel-order.dto';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderItemsDto } from './dto/update-order-items.dto';
 import { UpdateOrderStatusDto } from './dto/update-order-status.dto';
@@ -87,6 +88,21 @@ export class OrdersController {
     @Body() dto: UpdateOrderStatusDto,
   ) {
     return this.ordersService.updateStatus(user.tenantId, id, dto);
+  }
+
+  /** Audited cancel — OWNER / MANAGER only */
+  @Patch(':id/cancel')
+  @Roles(UserRole.OWNER, UserRole.MANAGER)
+  cancel(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto: CancelOrderDto,
+  ) {
+    return this.ordersService.cancel(user.tenantId, id, dto, {
+      email: user.email,
+      firstName: user.firstName,
+      lastName: user.lastName,
+    });
   }
 
   @Patch(':id/complete')

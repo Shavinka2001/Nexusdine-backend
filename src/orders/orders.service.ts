@@ -15,6 +15,7 @@ import { EventsGateway } from '../events/events.gateway';
 import { PrismaService } from '../prisma/prisma.service';
 import { StockService } from '../recipes/stock.service';
 import { CompleteOrderDto } from './dto/complete-order.dto';
+import { CancelOrderDto } from './dto/cancel-order.dto';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderItemsDto } from './dto/update-order-items.dto';
 import { UpdateOrderStatusDto } from './dto/update-order-status.dto';
@@ -405,6 +406,15 @@ export class OrdersService {
       });
     }
 
+    // CANCELLED must go through the audited cancel endpoint
+    if (dto.status === OrderStatus.CANCELLED) {
+      throw new BadRequestException({
+        statusCode: 400,
+        error: 'Bad Request',
+        message: 'Use PATCH /orders/:id/cancel to cancel with an audit reason',
+      });
+    }
+
     const allowed = ALLOWED_TRANSITIONS[order.status] ?? [];
     if (!allowed.includes(dto.status)) {
       throw new BadRequestException({
@@ -771,6 +781,104 @@ export class OrdersService {
         pointsEarned,
       )
       .catch(() => undefined);
+  }
+
+  /**
+   * Audited cancellation — OWNER / MANAGER only (enforced at controller).
+   * Frees the table back to AVAILABLE when linked.
+   */
+  async cancel(
+    tenantId: string,
+    orderId: string,
+    dto: CancelOrderDto,
+    actor: { email: string; firstName: string; lastName: string },
+  ) {
+    const reason = dto.reason.trim();
+    if (!reason) {
+      throw new BadRequestException({
+        statusCode: 400,
+        error: 'Bad Request',
+        message: 'A cancellation reason is required for auditing',
+      });
+    }
+
+    const order = await this.prisma.order.findFirst({
+      where: { id: orderId, tenantId },
+    });
+
+    if (!order) {
+      throw new NotFoundException({
+        statusCode: 404,
+        error: 'Not Found',
+        message: 'Order not found',
+      });
+    }
+
+    if (order.status === OrderStatus.COMPLETED) {
+      throw new BadRequestException({
+        statusCode: 400,
+        error: 'Bad Request',
+        message: 'Cannot cancel a completed order',
+      });
+    }
+
+    if (order.status === OrderStatus.CANCELLED) {
+      throw new BadRequestException({
+        statusCode: 400,
+        error: 'Bad Request',
+        message: 'Order is already cancelled',
+      });
+    }
+
+    const name = [actor.firstName, actor.lastName]
+      .map((p) => p?.trim())
+      .filter(Boolean)
+      .join(' ');
+    const canceledBy = name
+      ? `${name} <${actor.email}>`
+      : actor.email;
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const cancelled = await tx.order.update({
+        where: { id: order.id },
+        data: {
+          status: OrderStatus.CANCELLED,
+          cancelReason: reason,
+          canceledBy,
+        },
+        include: {
+          items: {
+            include: {
+              product: { select: { id: true, name: true, imageUrl: true } },
+            },
+          },
+          table: true,
+          customer: {
+            select: {
+              id: true,
+              name: true,
+              phone: true,
+              loyaltyPoints: true,
+            },
+          },
+        },
+      });
+
+      if (order.tableId) {
+        await tx.table.update({
+          where: { id: order.tableId },
+          data: {
+            status: TableStatus.AVAILABLE,
+            guestCount: 0,
+          },
+        });
+      }
+
+      return cancelled;
+    });
+
+    this.emitStatus(updated);
+    return updated;
   }
 
   private emitStatus(order: {
